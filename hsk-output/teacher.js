@@ -52,7 +52,7 @@ function speak(text) {
   const { data: { session } } = await sb.auth.getSession();
   if (!session) { window.location.replace('index.html'); return; }
   currentUser = session.user;
-  const { data: profile } = await sb.from('profiles').select('*').eq('id', currentUser.id).single();
+  const { data: profile } = await sb.from('profiles').select('role, full_name, session_token').eq('id', currentUser.id).single();
   if (!profile || profile.role !== 'teacher') { window.location.replace('index.html'); return; }
 
   // Kiểm soát đăng nhập một thiết bị
@@ -122,7 +122,7 @@ function showToast(msg, dur = 3000) {
 //  STUDENTS
 // ══════════════════════════════════════════
 async function loadStudents() {
-  const { data: students } = await sb.from('profiles').select('*').eq('role', 'student').order('full_name');
+  const { data: students } = await sb.from('profiles').select('id, username, full_name').eq('role', 'student').order('full_name');
   const { data: levels } = await sb.from('hsk_student_levels').select('*');
   const { data: pending } = await sb.from('hsk_level_requests').select('student_id').eq('status', 'pending');
   const { data: members } = await sb.from('group_members').select('student_id, groups(name)');
@@ -183,19 +183,12 @@ function renderStudentGrid(students) {
     const progCls = prog >= 70 ? 'pct-good' : prog >= 40 ? 'pct-mid' : 'pct-low';
     const sub = [s.groups ? `Nhóm ${s.groups}` : null, s.isPending ? '⏳ Chờ duyệt' : `Đang học HSK${s.hsk_level}`].filter(Boolean).join(' · ');
     
-    // Expiry status
-    const expDate = s.expiry_date ? new Date(s.expiry_date) : null;
-    const isExpired = expDate && expDate < new Date();
-    const expStr = s.expiry_date ? fmtDate(s.expiry_date).split(',')[0] : '—'; // Just the date part
-    const expStyle = isExpired ? 'color:var(--danger); font-weight:700;' : 'color:var(--text3);';
-
     return `
       <div class="student-card">
         <div class="stu-avatar" style="background:${avatarColor(s.full_name)}">${initials(s.full_name)}</div>
         <div class="stu-info" onclick="openStudentDetail('${s.id}')" style="cursor:pointer;" title="Xem thông tin tài khoản">
           <div class="stu-name" style="text-decoration:underline; text-underline-offset:2px; color:var(--blue);">${s.full_name}</div>
           <div class="stu-sub">${sub}</div>
-          <div style="font-size:11px; margin-top:4px; ${expStyle}">Hạn: ${expStr} ${isExpired ? ' (Hết hạn)' : ''}</div>
         </div>
         <div class="stu-actions-panel">
           <div style="display:flex;gap:4px;margin-bottom:8px;">
@@ -237,12 +230,6 @@ async function addStudent() {
   if (error) return showErr(error.message);
   if (data?.error) return showErr(data.error);
 
-  // Explicitly save the plain-text password to profiles so teacher can see it
-  // And set initial expiry date (3 months from now)
-  const expiry = new Date();
-  expiry.setMonth(expiry.getMonth() + 3);
-  await sb.from('profiles').update({ password: pw, expiry_date: expiry }).eq('username', username);
-
   msgEl.textContent = '✓ Đã thêm học sinh!'; msgEl.className = 'msg success'; msgEl.style.display = 'block';
   setTimeout(() => { closeModal('modal-add-student');['new-student-name', 'new-student-username', 'new-student-pw'].forEach(id => document.getElementById(id).value = ''); msgEl.style.display = 'none'; }, 1200);
   await loadStudents();
@@ -270,15 +257,7 @@ async function promoteStudent(id, name, curLevel) {
   
   if (error) { showToast('Lỗi: ' + error.message); return; }
   
-  // Extend account expiry by 3 months on upgrade
-  const { data: p } = await sb.from('profiles').select('expiry_date').eq('id', id).single();
-  if (p) {
-    let newExp = new Date(p.expiry_date || new Date());
-    newExp.setMonth(newExp.getMonth() + 3);
-    await sb.from('profiles').update({ expiry_date: newExp }).eq('id', id);
-  }
-
-  showToast(`✓ Đã nâng cấp ${name} lên HSK${nextLevel} và cộng thêm 3 tháng hạn dùng`);
+  showToast(`✓ Đã nâng cấp ${name} lên HSK${nextLevel}`);
   await loadStudents();
 }
 
@@ -299,13 +278,11 @@ async function demoteStudent(id, name, curLevel) {
 }
 
 async function openStudentDetail(id) {
-  const { data: p, error } = await sb.from('profiles').select('*').eq('id', id).single();
+  const { data: p, error } = await sb.from('profiles').select('id, username, full_name').eq('id', id).single();
   if (error || !p) { showToast('Không tìm thấy thông tin học sinh'); return; }
   
   const content = document.getElementById('student-detail-content');
   if (!content) return;
-
-  const mkValue = p.password || '<span style="color:var(--text3); font-style:italic; font-weight:400;">Mật khẩu đã mã hóa (bảo mật)</span>';
 
   content.innerHTML = `
     <div style="display:flex; flex-direction:column; gap:14px; padding:10px 0;">
@@ -324,50 +301,13 @@ async function openStudentDetail(id) {
         </div>
       </div>
       
-      <div class="field">
-        <label>Mật khẩu (MK)</label>
-        <div style="padding:10px 12px; background:var(--gold-bg); border:1px solid var(--gold-lt); border-radius:var(--r-sm); display:flex; align-items:center; justify-content:space-between;">
-          <span style="font-family:monospace; font-size:14px; font-weight:600; color:var(--gold);">${mkValue}</span>
-          ${p.password ? `<button class="btn-xs btn-ghost" onclick="navigator.clipboard.writeText('${p.password}'); showToast('Đã chép MK')">Chép</button>` : ''}
-        </div>
-      </div>
-
-      <div class="field">
-        <label>Hạn sử dụng tài khoản</label>
-        <div style="padding:10px 12px; background:var(--surface2); border:1px solid var(--border); border-radius:var(--r-sm); display:flex; align-items:center; justify-content:space-between;">
-          <span style="font-weight:600; color:${new Date(p.expiry_date) < new Date() ? 'var(--danger)' : 'var(--text)'}">
-            ${p.expiry_date ? fmtDate(p.expiry_date) : 'Chưa thiết lập'}
-          </span>
-          <button class="btn-xs btn-primary" onclick="extendExpiry('${p.id}', '${p.full_name}')">Gia hạn 3 tháng</button>
-        </div>
-      </div>
-
       <div style="margin-top:8px; padding:12px; background:#fdf8ee; border-radius:var(--r-sm); border:1px dashed #e5d5bc;">
         <div style="font-size:11px; color:#856404; font-weight:600; text-transform:uppercase; margin-bottom:4px;">💡 Mẹo quản lý</div>
-        <p style="font-size:12px; color:#856404; line-height:1.4;">Nếu học sinh quên mật khẩu, hãy nhắc các em sử dụng chức năng đổi mật khẩu hoặc liên hệ quản trị viên.</p>
+        <p style="font-size:12px; color:#856404; line-height:1.4;">Mật khẩu không được lưu hoặc hiển thị tại đây. Nếu học sinh quên mật khẩu, vui lòng liên hệ quản trị viên để được hỗ trợ.</p>
       </div>
     </div>
   `;
   openModal('modal-student-detail');
-}
-
-async function extendExpiry(id, name) {
-  if (!confirm(`Gia hạn thêm 3 tháng cho học sinh "${name}"?`)) return;
-  
-  const { data: p } = await sb.from('profiles').select('expiry_date').eq('id', id).single();
-  let newExp = new Date(p ? (p.expiry_date || new Date()) : new Date());
-  
-  // If the account is already expired, start from today
-  if (newExp < new Date()) newExp = new Date();
-  
-  newExp.setMonth(newExp.getMonth() + 3);
-  
-  const { error } = await sb.from('profiles').update({ expiry_date: newExp }).eq('id', id);
-  if (error) { showToast('Lỗi: ' + error.message); return; }
-  
-  showToast(`✓ Đã gia hạn cho ${name} đến ${newExp.toLocaleDateString('vi-VN')}`);
-  closeModal('modal-student-detail');
-  await loadStudents();
 }
 
 // ══════════════════════════════════════════
@@ -1824,16 +1764,7 @@ async function approveHsk(requestId) {
   const { error } = await sb.rpc('approve_hsk_request', { p_request_id: requestId });
   if (error) { alert('Lỗi: ' + error.message); if (btn) { btn.disabled = false; btn.textContent = '✓ Duyệt'; } return; }
   
-  // Extend account expiry by 3 months on approval
-  const { data: req } = await sb.from('hsk_level_requests').select('student_id').eq('id', requestId).single();
-  if (req) {
-    const { data: p } = await sb.from('profiles').select('expiry_date').eq('id', req.student_id).single();
-    let newExp = new Date(p ? (p.expiry_date || new Date()) : new Date());
-    newExp.setMonth(newExp.getMonth() + 3);
-    await sb.from('profiles').update({ expiry_date: newExp }).eq('id', req.student_id);
-  }
-
-  showToast('✅ Đã duyệt yêu cầu và cộng thêm 3 tháng hạn dùng!');
+  showToast('✅ Đã duyệt yêu cầu!');
   await loadHskRequests();
   await loadHskBadge();
 }

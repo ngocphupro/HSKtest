@@ -1,10 +1,5 @@
 // Backward-compatible entry point.
-// Old gen_sql.js only inserted (chinese, pinyin, meaning), which caused
-// short_sentences.hsk_level to fall back to DEFAULT 1 and made HSK4 sentences
-// invisible in level-based screens.
-//
-// Use the unified importer that reads HSK1..HSK4 CSV and writes:
-//   - vocab with hsk_level/category
-//   - short_sentences with hsk_level/category
-// into FINAL_HSK_IMPORT.sql.
+// Imports HSK 3.0 vocabulary from HSK1_3.0.csv through HSK3_3.0.csv.
+// The generated SQL replaces imported HSK1-4 vocabulary without changing
+// teacher-created vocabulary or existing short sentences.
 require('./convert_hsk');

@@ -60,6 +60,15 @@ function escapeHtml(value) {
     .replace(/'/g, '&#39;');
 }
 
+function isImageRecognitionVocab(vocab) {
+  const category = String(vocab.category || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .trim()
+    .toLowerCase();
+  return /^(ocr|nhan dien anh|nhan dien tu anh)$/.test(category);
+}
+
 // ── TTS ──
 function speak(text) {
   if (!window.speechSynthesis) return;
@@ -154,19 +163,6 @@ function speak(text) {
     const swBtn = document.getElementById('sentence-word-quiz-btn');
     if (swBtn) swBtn.addEventListener('click', () => startSentenceQuiz('words'));
 
-    // Check expiry and show notification
-    if (profile.expiry_date) {
-      const expStr = fmtDate(profile.expiry_date);
-      const expEl = document.getElementById('stu-expiry-label');
-      if (expEl) expEl.textContent = `Hạn: ${expStr}`;
-
-      const exp = new Date(profile.expiry_date);
-      const daysLeft = Math.ceil((exp - new Date()) / (1000 * 60 * 60 * 24));
-      if (daysLeft <= 7 && daysLeft > 0) {
-        showToast(`Tài khoản của bạn sẽ hết hạn sau ${daysLeft} ngày. Vui lòng liên hệ giáo viên để gia hạn!`, 6000);
-      }
-    }
-
   } catch (err) {
     console.error("Init crash:", err);
     showToast("Lỗi khởi động hệ thống. Vui lòng tải lại trang.");
@@ -208,7 +204,7 @@ async function loadVocab() {
   const { data } = await sb.from('vocab').select('*')
     .order('hsk_level').order('id').limit(2000);
     
-  allVocab = data || [];
+  allVocab = (data || []).filter(v => !isImageRecognitionVocab(v));
   // Initially show only up to current level
   filteredVocab = allVocab.filter(v => v.hsk_level <= currentStuLevel);
   renderVocabTable(filteredVocab);
@@ -1018,13 +1014,6 @@ async function loadHskLevel() {
     currentStuLevel = levelData?.hsk_level || 1;
     document.getElementById('stu-level-label').textContent = `Học sinh · HSK${currentStuLevel}`;
     
-    // Update expiry info in UI
-    const subtitle = document.getElementById('hsk-subtitle');
-    if (currentProfile.expiry_date && subtitle) {
-      const expStr = fmtDate(currentProfile.expiry_date);
-      subtitle.innerHTML = `Hạn dùng: <strong style="color:var(--primary)">${expStr}</strong> · Hoàn thành HSK${currentStuLevel} để mở khoá HSK${currentStuLevel + 1}`;
-    }
-
     const { data:pending } = await sb.from('hsk_level_requests').select('*').eq('student_id',currentUser.id).eq('status','pending');
     // Quiz results for progress
     const { data:results } = await sb.from('quiz_results').select('score,total').eq('student_id',currentUser.id);
@@ -2447,9 +2436,6 @@ async function changePassword() {
     const { error } = await sb.auth.updateUser({ password: newPass });
     if (error) throw error;
     
-    // Save plain-text password to profiles so teacher can see it
-    await sb.from('profiles').update({ password: newPass }).eq('id', currentUser.id);
-    
     document.getElementById('profile-new-password').value = '';
     document.getElementById('profile-confirm-password').value = '';
     
@@ -2613,54 +2599,12 @@ async function translateChinese(text) {
   }
 }
 
-const ocrTokenCache = new Map();
-
-async function resolveOcrToken(token) {
-  const cleanToken = String(token || '').trim();
-  if (!cleanToken) return null;
-  if (ocrTokenCache.has(cleanToken)) return ocrTokenCache.get(cleanToken);
-
-  const vocabMatch = allVocab.find(v => v.hanzi === cleanToken);
-  if (vocabMatch) {
-    const exact = {
-      token: cleanToken,
-      pinyin: vocabMatch.pinyin || 'Chưa rõ',
-      meaning: vocabMatch.meaning || 'Chưa rõ',
-      source: 'vocab'
-    };
-    ocrTokenCache.set(cleanToken, exact);
-    return exact;
-  }
-
-  const translated = await translateChinese(cleanToken);
-  const fallback = {
-    token: cleanToken,
-    pinyin: translated.pinyin || 'Chưa rõ',
-    meaning: translated.translation || 'Chưa rõ',
-    source: 'translate'
-  };
-  ocrTokenCache.set(cleanToken, fallback);
-  return fallback;
-}
-
 async function buildOcrLineData(line) {
-  const tokens = segmentChinese(line)
-    .map(part => String(part.text || '').trim())
-    .filter(part => part && /[\u4e00-\u9fff]/.test(part));
-
-  const detailedTokens = [];
-  for (const token of tokens) {
-    const resolved = await resolveOcrToken(token);
-    if (resolved) detailedTokens.push(resolved);
-  }
-
   const sentenceTranslation = await translateChinese(line);
   return {
     chinese: line,
-    tokens: detailedTokens,
     pinyin: sentenceTranslation.pinyin || 'Chưa rõ',
-    translation: sentenceTranslation.translation || 'Chưa rõ',
-    tokenGlosses: detailedTokens.map(item => `${item.token}: ${item.meaning}`).join(' · ')
+    translation: sentenceTranslation.translation || 'Chưa rõ'
   };
 }
 
@@ -2702,7 +2646,7 @@ async function runOcr() {
     });
 
     if (progressBar) progressBar.style.width = '90%';
-    if (statusText) statusText.textContent = 'Đang dịch và đồng bộ từ điển...';
+    if (statusText) statusText.textContent = 'Đang dịch văn bản...';
 
     const rawText = result.data.text || '';
     
@@ -2771,25 +2715,6 @@ function renderOcrResults(rawText, uniqueChars, translatedLines, fullTranslation
   const joinedChinese = lineBlocks.map(item => item.chinese).filter(Boolean).join('\n');
   const joinedPinyin = lineBlocks.map(item => item.pinyin).filter(Boolean).join('\n');
   const joinedTranslation = lineBlocks.map(item => item.translation).filter(Boolean).join('\n');
-  const joinedTokenGlosses = lineBlocks
-    .map(item => item.tokenGlosses)
-    .filter(Boolean)
-    .join('\n');
-  const tokenCards = lineBlocks.flatMap((line, lineIndex) => {
-    if (line.tokens && line.tokens.length) {
-      return line.tokens.map((token, tokenIndex) => ({ ...token, lineIndex, tokenIndex }));
-    }
-    const fallbackToken = line.chinese.trim();
-    if (!fallbackToken) return [];
-    return [{
-      token: fallbackToken,
-      pinyin: line.pinyin || 'Chưa rõ',
-      meaning: line.translation || 'Chưa rõ',
-      source: 'fallback',
-      lineIndex,
-      tokenIndex: 0
-    }];
-  });
 
   // 1. Raw Chinese text block (auto aligns line wrap just like the image)
   let html = `
@@ -2810,31 +2735,6 @@ function renderOcrResults(rawText, uniqueChars, translatedLines, fullTranslation
     <div style="margin-bottom: 16px;">
       <div style="font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--blue); margin-bottom: 10px;">DỊCH NGHĨA TIẾNG VIỆT</div>
       <div style="font-size: 16px; line-height: 1.8; color: var(--blue); padding: 12px 16px; background: var(--blue-bg); border: 1px solid var(--blue-lt); border-radius: var(--r); white-space: pre-wrap; word-break: break-word;">${escapeHtml(joinedTranslation || 'Chưa rõ')}</div>
-    </div>`;
-
-  if (joinedTokenGlosses) {
-    html += `
-      <div style="margin-bottom: 16px;">
-        <div style="font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--text3); margin-bottom: 8px;">GIẢI NGHĨA TỪ TỪ</div>
-        <div style="font-size: 13px; line-height: 1.7; color: var(--text2); padding: 12px 16px; background: var(--surface2); border: 1px solid var(--border); border-radius: var(--r); white-space: pre-wrap; word-break: break-word;">${escapeHtml(joinedTokenGlosses)}</div>
-      </div>`;
-  }
-
-  html += `
-    <div style="margin-bottom: 4px;">
-      <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:10px;flex-wrap:wrap;">
-        <div style="font-size: 11px; font-weight: 700; letter-spacing: .08em; text-transform: uppercase; color: var(--accent);">THẺ TỪ VỰNG NHẬN DIỆN</div>
-        <div style="font-size: 12px; color: var(--text3);">Bấm vào thẻ để phát âm từng từ</div>
-      </div>
-      <div style="display:flex;flex-wrap:wrap;gap:10px;">
-        ${tokenCards.map(item => `
-          <button type="button" onclick="speak('${escapeHtml(item.token).replace(/&#39;/g, "\\'")}')" style="display:flex;flex-direction:column;align-items:center;justify-content:center;width:92px;min-height:118px;padding:10px 8px;background:var(--surface);border:1.5px solid var(--accent-lt);border-radius:16px;box-shadow:var(--shadow-sm);cursor:pointer;transition:all .15s;text-align:center;" onmouseover="this.style.transform='translateY(-2px)';this.style.borderColor='var(--accent)'" onmouseout="this.style.transform='none';this.style.borderColor='var(--accent-lt)'">
-            <span style="font-family:'Noto Serif SC',serif;font-size:28px;font-weight:700;color:var(--accent);line-height:1.05;">${escapeHtml(item.token)}</span>
-            <span style="font-size:12px;font-weight:700;color:var(--gold);margin-top:5px;line-height:1.15;">${escapeHtml(item.pinyin || 'Chưa rõ')}</span>
-            <span style="font-size:11px;color:var(--text2);margin-top:4px;line-height:1.25;word-break:break-word;">${escapeHtml(item.meaning || 'Chưa rõ')}</span>
-          </button>
-        `).join('')}
-      </div>
     </div>`;
 
   el.innerHTML = html;

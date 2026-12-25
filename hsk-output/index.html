@@ -92,8 +92,14 @@
       if (!raw || !pw) return showMsg('Vui lòng nhập đầy đủ thông tin.');
       const btn = document.querySelector('.btn-primary');
       btn.textContent = 'Đang đăng nhập...'; btn.disabled = true;
-      const email = raw.includes('@') ? raw : raw + '@example.com';
-      const { data, error } = await sb.auth.signInWithPassword({ email, password: pw });
+      const emails = raw.includes('@') ? [raw] : [`${raw}@example.com`, `${raw}@hsk.local`];
+      let data, error;
+      for (const email of emails) {
+        const result = await sb.auth.signInWithPassword({ email, password: pw });
+        data = result.data;
+        error = result.error;
+        if (!error || error.code !== 'invalid_credentials') break;
+      }
       if (error) { showMsg('Sai tên đăng nhập hoặc mật khẩu.'); btn.textContent = 'Đăng nhập'; btn.disabled = false; return; }
       
       // Chống dùng chung tài khoản: Tạo session_token mới mỗi lần đăng nhập
@@ -103,17 +109,7 @@
       const { data: profile } = await sb.from('profiles').select('*').eq('id', data.user.id).single();
       
       if (profile && profile.role === 'student') {
-        // --- 0. ACCOUNT EXPIRATION CHECK ---
-        if (profile.expiry_date) {
-          const expiry = new Date(profile.expiry_date);
-          const now = new Date();
-          if (expiry < now) {
-            await sb.auth.signOut();
-            return showMsg('Tài khoản của bạn đã hết hạn (sau 3 tháng). Vui lòng liên hệ giáo viên để gia hạn.');
-          }
-        }
-
-        // --- 1. DEVICE FINGERPRINTING ---
+        // --- DEVICE FINGERPRINTING ---
         let fp = localStorage.getItem('hsk_device_fp');
         if (!fp) {
           fp = 'DEV-' + Math.random().toString(36).substring(2, 15) + Date.now().toString(36);

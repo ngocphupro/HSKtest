@@ -2,17 +2,13 @@ const fs = require('fs');
 const path = require('path');
 
 const files = [
-    { name: 'HSK1.csv', level: 1 },
-    { name: 'HSK2.csv', level: 2 },
-    { name: 'HSK3.csv', level: 3 },
-    { name: 'HSK4.csv', level: 4 }
+    { name: 'HSK1_3.0.csv', level: 1 },
+    { name: 'HSK2_3.0.csv', level: 2 },
+    { name: 'HSK3_3.0.csv', level: 3 }
 ];
 
-let vocabSql = "INSERT INTO public.vocab (hanzi, pinyin, meaning, hsk_level, category) VALUES\n";
-let sentenceSql = "INSERT INTO public.short_sentences (chinese, pinyin, meaning, hsk_level, category) VALUES\n";
-
+const vocabSql = "INSERT INTO public.vocab (hanzi, pinyin, meaning, hsk_level, category) VALUES\n";
 const vocabEntries = [];
-const sentenceEntries = [];
 
 // Simple keyword-based categorization
 function getCategory(hanzi, meaning) {
@@ -44,58 +40,86 @@ function escapeSql(str) {
     return str.replace(/'/g, "''").trim();
 }
 
+function parseCsv(content) {
+    const rows = [];
+    let row = [];
+    let field = '';
+    let inQuotes = false;
+    content = content.replace(/^\uFEFF/, '');
+
+    for (let i = 0; i < content.length; i++) {
+        const char = content[i];
+        if (inQuotes) {
+            if (char === '"' && content[i + 1] === '"') {
+                field += '"';
+                i++;
+            } else if (char === '"') {
+                inQuotes = false;
+            } else {
+                field += char;
+            }
+        } else if (char === '"' && field.length === 0) {
+            inQuotes = true;
+        } else if (char === ',') {
+            row.push(field);
+            field = '';
+        } else if (char === '\n' || char === '\r') {
+            if (char === '\r' && content[i + 1] === '\n') i++;
+            row.push(field);
+            rows.push(row);
+            row = [];
+            field = '';
+        } else {
+            field += char;
+        }
+    }
+
+    if (inQuotes) throw new Error('CSV contains an unterminated quoted field.');
+    if (field.length || row.length) {
+        row.push(field);
+        rows.push(row);
+    }
+    return rows;
+}
+
 files.forEach(file => {
     const filePath = path.join(__dirname, file.name);
     if (!fs.existsSync(filePath)) {
-        console.log(`File not found: ${file.name}`);
-        return;
+        throw new Error(`File not found: ${file.name}`);
     }
-    const content = fs.readFileSync(filePath, 'utf8');
-    const lines = content.split('\n');
+    const rows = parseCsv(fs.readFileSync(filePath, 'utf8'));
 
-    lines.forEach(line => {
-        if (!line.trim()) return;
-        // Split by comma, but handle quoted commas if necessary. 
-        // User files seem to use standard comma or sometimes quotes.
-        // Simplified parser for this specific format
-        const parts = line.split(/,(?=(?:(?:[^"]*"){2})*[^"]*$)/);
-        
-        if (parts.length >= 3) {
-            const hanzi = parts[0].replace(/"/g, '').trim();
-            const pinyin = parts[1].replace(/"/g, '').trim();
-            const meaning = parts[2].replace(/"/g, '').trim();
-            const cat = getCategory(hanzi, meaning);
-
-            if (hanzi && pinyin) {
-                vocabEntries.push(`('${escapeSql(hanzi)}', '${escapeSql(pinyin)}', '${escapeSql(meaning)}', ${file.level}, '${cat}')`);
-            }
-
-            // Example Sentence
-            if (parts.length >= 6) {
-                const sChinese = parts[3].replace(/"/g, '').trim();
-                const sPinyin = parts[4].replace(/"/g, '').trim();
-                const sMeaning = parts[5].replace(/"/g, '').trim();
-                if (sChinese && sPinyin) {
-                    sentenceEntries.push(`('${escapeSql(sChinese)}', '${escapeSql(sPinyin)}', '${escapeSql(sMeaning)}', ${file.level}, '${cat}')`);
-                }
-            }
+    rows.forEach((parts, index) => {
+        const [hanzi = '', pinyin = '', meaning = ''] = parts.map(value => value.trim());
+        if (!hanzi && !pinyin && !meaning) return;
+        if (index === 0 && hanzi.toLowerCase() === 'hanzi') return;
+        if (!hanzi || !pinyin || !meaning) {
+            throw new Error(`Incomplete vocabulary row ${index + 1} in ${file.name}.`);
         }
+
+        const cat = getCategory(hanzi, meaning);
+        vocabEntries.push(`('${escapeSql(hanzi)}', '${escapeSql(pinyin)}', '${escapeSql(meaning)}', ${file.level}, '${cat}')`);
     });
 });
 
+if (!vocabEntries.length) throw new Error('No vocabulary rows were found.');
+
 const output = `
 -- FINAL HSK IMPORT SCRIPT
--- Generated automatically from CSV files
+-- Replaces imported HSK1-4 vocabulary with HSK 3.0 HSK1-3.
+-- Keeps teacher-created vocabulary and all existing short_sentences.
 
-TRUNCATE TABLE public.vocab RESTART IDENTITY CASCADE;
-TRUNCATE TABLE public.short_sentences RESTART IDENTITY CASCADE;
+BEGIN;
+
+DELETE FROM public.vocab
+WHERE hsk_level BETWEEN 1 AND 4
+  AND created_by IS NULL;
 
 ${vocabSql}${vocabEntries.join(',\n')};
 
-${sentenceSql}${sentenceEntries.join(',\n')};
-
 NOTIFY pgrst, 'reload schema';
+COMMIT;
 `;
 
 fs.writeFileSync(path.join(__dirname, 'FINAL_HSK_IMPORT.sql'), output);
-console.log("Generated FINAL_HSK_IMPORT.sql with " + vocabEntries.length + " words and " + sentenceEntries.length + " sentences.");
+console.log("Generated FINAL_HSK_IMPORT.sql with " + vocabEntries.length + " words.");
